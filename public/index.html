@@ -280,6 +280,19 @@ body{margin:0;height:100%;background:var(--bg);color:var(--txt);font-family:var(
 .lamp{width:22px;height:22px;border-radius:50%;background:#3a1119;border:1px solid var(--line);transition:background .03s}
 .lamp.on{background:#ffd0d8;box-shadow:0 0 18px #ff2d4f}
 .tape{font-family:var(--f-mono);font-size:26px;letter-spacing:.25em;color:#fff;min-height:40px;margin-top:12px;word-break:break-all}
+/* 07 piano */
+.pn-notes{font-family:var(--f-mono);font-size:20px;letter-spacing:.12em;color:#fff;min-height:30px;margin-top:10px;white-space:nowrap;overflow:hidden}
+.pn-prog{display:flex;align-items:center;gap:6px;margin-top:6px;min-height:22px}
+.pn-prog b{width:14px;height:14px;border:1px solid var(--line);background:#14050a;flex:none}
+.pn-prog b.on{background:var(--red);border-color:#ffd0d8;box-shadow:0 0 8px #ff2d4f}
+.pn-prog .lbl{margin-left:10px}
+.pn-kb{position:relative;display:flex;height:96px;margin-top:6px;user-select:none;touch-action:manipulation}
+.pn-kb .w{flex:1;border:1px solid var(--line);background:rgba(243,201,209,.1);color:var(--mute);cursor:pointer;display:flex;align-items:flex-end;justify-content:center;padding:0 0 4px;font-family:var(--f-ui)}
+.pn-kb .w i{font-style:normal;font-size:11px;letter-spacing:.04em}
+.pn-kb .k{position:absolute;top:0;width:3.4%;height:58px;background:#14050a;border:1px solid var(--red);z-index:2;cursor:pointer;padding:0}
+.pn-kb .w:hover:not(:disabled),.pn-kb .w.hit{background:rgba(255,45,79,.35)}
+.pn-kb .k.hit,.pn-kb .k:hover:not(:disabled){background:var(--crimson)}
+.pn-kb button:disabled{opacity:.35;cursor:default}
 
 /* 04 world */
 .wm{display:block;width:100%;margin-top:4px;border:1px solid var(--line2);background:radial-gradient(ellipse at 50% 40%,#1a060b,#0a0305)}

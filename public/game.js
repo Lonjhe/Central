@@ -3,6 +3,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, setDoc, updateDoc, onSnapshot, collection, serverTimestamp, increment } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./config.js";
+import { NoteTracker, analyseFrame, matchMelody, progress, parseNotes, noteName, freqOf } from "./piano.js";
 
 const C = window.CENTRAL;
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
@@ -16,7 +17,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const IDS = ["01", "02", "03", "04", "05", "06", "07", "08", "09"];
-const BUILD = { "01": bCopy, "02": bHex, "03": bSignal, "04": bWorld, "05": bDials, "06": bCipher, "07": bSpectral, "08": bTimeline, "09": bTerm };
+const BUILD = { "01": bCopy, "02": bHex, "03": bSignal, "04": bWorld, "05": bDials, "06": bCipher, "07": bPiano, "08": bTimeline, "09": bTerm };
 
 /* =====================================================================
    RÉSEAU
@@ -460,26 +461,71 @@ function bCipher(play,api){
   const upd=()=>{const s=+R.value;F.textContent="+"+String(s).padStart(2,"0");D.textContent=dec(s);sfx.tick()};
   R.oninput=upd;upd()}
 
-/* 07 — analyse spectrale */
-function bSpectral(play,api){
-  const TARGET=68;
-  play.innerHTML=`<div style="display:flex;justify-content:space-between"><span class="lbl">SPECTROGRAMME // FFT 2048 // 0 — 20 kHz</span><span class="lock" id="spL">BRUIT</span></div>
-  <canvas class="osc" id="spC" width="300" height="140" style="height:330px;image-rendering:pixelated"></canvas>
-  <div class="tune"><span class="lbl">FILTRE PASSE-BANDE</span><input type="range" id="spR" min="0" max="100" step="0.5" value="22" aria-label="Fréquence du filtre" data-focus><span class="f" id="spF">4.4 kHz</span></div>`;
-  const cv=play.querySelector("#spC"),g=cv.getContext("2d"),R=play.querySelector("#spR"),F=play.querySelector("#spF"),L=play.querySelector("#spL");
-  const W=300,Hh=140;const off=document.createElement("canvas");off.width=W;off.height=Hh;const og=off.getContext("2d");
-  og.fillStyle="#fff";og.font="bold 38px 'Chakra Petch', Impact, sans-serif";og.textAlign="center";og.textBaseline="middle";og.fillText("ORIGINE",W/2,Hh*(1-TARGET/100));
-  const mask=og.getImageData(0,0,W,Hh).data;const img=g.createImageData(W,Hh);let raf,t=0,lt=0;
-  R.oninput=()=>{F.textContent=(R.value/5).toFixed(1)+" kHz";const n=performance.now();if(n-lt>40){lt=n;sfx.tick()}};
-  function draw(){t++;if(t%3===0){const v=+R.value,cy=Hh*(1-v/100),vis=Math.max(0,1-Math.abs(v-TARGET)/7);
-      L.textContent=vis>.85?"SIGNAL ISOLÉ":vis>0?"SIGNAL PARTIEL":"BRUIT";L.classList.toggle("on",vis>.85);
-      for(let y=0;y<Hh;y++){const inB=Math.abs(y-cy)<16;for(let x=0;x<W;x++){const i=(y*W+x)*4;
-        let n=Math.random()*(inB?.45:.22)+Math.max(0,Math.sin(x*.05+y*.02+t*.02))*.08;
-        const m=mask[i]/255;let val=inB?n*(1-vis*.6)+m*vis*.95:n;
-        val=Math.min(1,val);img.data[i]=40+val*215;img.data[i+1]=8+val*val*170;img.data[i+2]=16+val*val*180;img.data[i+3]=255}}
-      g.putImageData(img,0,0);g.fillStyle="rgba(255,180,193,.5)";g.fillRect(0,cy-16,2,32);g.fillRect(W-2,cy-16,2,32)}
-    raf=requestAnimationFrame(draw)}
-  draw();R.oninput();return()=>cancelAnimationFrame(raf)}
+/* 07 — analyse spectrale : l'air attendu se joue au piano (par exemple sur un iPhone) devant le micro.
+   L'air, le mot de validation et le message de récompense viennent de la base (missions/07.data, en JSON) :
+   {"notes":"Mi4 Sol4 …","token":"MOT","reward":"…","tol":1}. Rien n'est écrit dans ce fichier. */
+function bPiano(play,api){
+  let cfg={};try{cfg=JSON.parse((ST.missions["07"]||{}).data||"{}")}catch(e){}
+  let ref=[];try{ref=parseNotes(cfg.notes)}catch(e){}
+  const N=ref.length,ready=N>=4&&!!cfg.token;
+  const WH=[0,2,4,5,7,9,11],BL={0:1,1:3,3:6,4:8,5:10};   // touches blanches et noires d'une octave (demi-tons depuis Do)
+  const keys=[];for(const o of [4,5])WH.forEach((st,i)=>keys.push({m:12*(o+1)+st,w:true,i:keys.length}));
+  const blacks=[];for(const o of [0,1])Object.entries(BL).forEach(([wi,st])=>blacks.push({m:12*(o+5)+st,left:((o*7+ +wi+1)/14*100)}));
+  play.innerHTML=`<div style="display:flex;justify-content:space-between"><span class="lbl">SPECTROGRAMME // ÉCOUTE EN DIRECT // 0 — 2,5 kHz</span><span class="lock" id="pnL">MICRO INACTIF</span></div>
+  <canvas class="osc" id="pnC" width="760" height="140" style="height:140px"></canvas>
+  <div style="display:flex;align-items:center;gap:14px;margin-top:12px"><button class="mx-btn hot" id="pnGo" type="button" data-focus style="white-space:nowrap">ACTIVER L’ÉCOUTE</button><button class="mx-btn" id="pnRz" type="button" style="white-space:nowrap">REPARTIR À ZÉRO</button><span class="lbl" id="pnS" style="white-space:normal;line-height:1.35"></span></div>
+  <div class="pn-notes" id="pnN"></div><div class="pn-prog" id="pnP" aria-label="Notes reconnues"></div>
+  <div class="lbl" style="margin-top:10px">CLAVIER DE SECOURS</div>
+  <div class="pn-kb" id="pnK">${keys.map(k=>`<button type="button" class="w" data-m="${k.m}" aria-label="${noteName(k.m)}"><i>${noteName(k.m)}</i></button>`).join("")}${blacks.map(k=>`<button type="button" class="k" data-m="${k.m}" style="left:calc(${k.left}% - 1.7%)" aria-label="${noteName(k.m)}"></button>`).join("")}</div>
+  <div class="mx-frag" id="pnR" style="margin-top:10px"></div>`;
+  const cv=play.querySelector("#pnC"),g=cv.getContext("2d"),Lk=play.querySelector("#pnL"),S=play.querySelector("#pnS"),Go=play.querySelector("#pnGo"),Rz=play.querySelector("#pnRz"),NN=play.querySelector("#pnN"),PP=play.querySelector("#pnP"),R=play.querySelector("#pnR");
+  const W=cv.width,H=cv.height;g.fillStyle="#0a0305";g.fillRect(0,0,W,H);
+  let played=[],done=false,stream=null,ctx=null,an=null,timer=null,tim,fr,tracker;
+  const say=(t,on)=>{Lk.textContent=t;Lk.classList.toggle("on",!!on)};
+  const dots=k=>{PP.innerHTML=Array.from({length:N},(_,i)=>`<b class="${i<k?"on":""}"></b>`).join("")+`<span class="lbl">NOTES RECONNUES ${k} / ${N}</span>`};
+  const stopMic=()=>{clearInterval(timer);timer=null;try{stream&&stream.getTracks().forEach(t=>t.stop())}catch(e){}stream=null;try{ctx&&ctx.close()}catch(e){}ctx=null;an=null};
+  const showReward=()=>{if(cfg.reward){R.textContent=cfg.reward;R.classList.add("show")}Go.disabled=true;play.querySelectorAll(".pn-kb button").forEach(b=>b.disabled=true)};
+  async function feed(m){
+    if(done||api.solved())return;
+    played.push(m);if(played.length>64)played.shift();
+    NN.textContent=played.slice(-9).map(noteName).join("  ");
+    const k=progress(played,ref,{tol:cfg.tol});dots(k);
+    if(matchMelody(played,ref,{tol:cfg.tol}).ok){
+      done=true;stopMic();say("MOTIF RECONNU",true);S.textContent="TRANSMISSION AU NOYAU…";api.sfx.ok();
+      const ok=await api.submit(cfg.token);
+      if(!ok&&!api.solved()){done=false;S.textContent="LIAISON SERVEUR PERDUE // RÉESSAYER";say("MICRO INACTIF")}
+    }
+  }
+  function tick(){
+    if(!an)return;
+    an.getFloatTimeDomainData(tim);const a=analyseFrame(tim,ctx.sampleRate),n=tracker.push(ctx.currentTime,a.rms,a.midi,a.clarity);
+    say(a.rms>0.01?"SON DÉTECTÉ":"ÉCOUTE EN COURS",a.rms>0.01);
+    if(n)feed(n.midi);
+    if(!an)return;                       // l'air vient d'être reconnu : le micro est déjà fermé
+    an.getByteFrequencyData(fr);const binHz=ctx.sampleRate/2048;
+    g.drawImage(cv,-3,0);
+    for(let y=0;y<H;y++){const v=fr[Math.min(fr.length-1,Math.floor((H-1-y)/H*2500/binHz))]/255;g.fillStyle=`rgb(${40+v*215|0},${8+v*v*170|0},${16+v*v*180|0})`;g.fillRect(W-3,y,3,1)}
+  }
+  async function startMic(){
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){S.textContent="MICRO INDISPONIBLE // UTILISEZ LE CLAVIER DE SECOURS";return}
+    Go.disabled=true;S.textContent="AUTORISEZ LE MICRO DANS LE NAVIGATEUR…";
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
+    catch(e){Go.disabled=false;S.textContent=e&&e.name==="NotFoundError"?"AUCUN MICRO // UTILISEZ LE CLAVIER DE SECOURS":"MICRO REFUSÉ // AUTORISEZ-LE, OU UTILISEZ LE CLAVIER DE SECOURS";return}
+    const AC=window.AudioContext||window.webkitAudioContext;ctx=new AC();try{await ctx.resume()}catch(e){}
+    const src=ctx.createMediaStreamSource(stream);an=ctx.createAnalyser();an.fftSize=2048;an.smoothingTimeConstant=.2;src.connect(an);
+    tim=new Float32Array(2048);fr=new Uint8Array(an.frequencyBinCount);tracker=new NoteTracker();
+    timer=setInterval(tick,25);S.textContent="JOUEZ POSÉMENT : UNE NOTE TOUTES LES 0,4 S OU PLUS LENTEMENT";say("ÉCOUTE EN COURS");
+  }
+  Go.onclick=()=>{played=[];NN.textContent="";dots(0);startMic()};
+  Rz.onclick=()=>{played=[];NN.textContent="";dots(0);sfx.blip()};
+  play.querySelectorAll(".pn-kb button").forEach(b=>{
+    const hit=()=>{const m=+b.dataset.m;tone(freqOf(m),.7,"triangle",.12);b.classList.add("hit");setTimeout(()=>b.classList.remove("hit"),150);feed(m)};
+    b.onpointerdown=e=>{e.preventDefault();hit()};b.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();hit()}}});
+  dots(0);
+  if(!ready){S.textContent="MOTIF NON CONFIGURÉ // CONTACTER L’ORDRE";Go.disabled=true;Rz.disabled=true;play.querySelectorAll(".pn-kb button").forEach(b=>b.disabled=true)}
+  if(api.solved()){dots(N);say("MOTIF RECONNU",true);showReward()}
+  play.addEventListener("solved",()=>{done=true;stopMic();dots(N);say("MOTIF RECONNU",true);S.textContent="";showReward()});
+  return()=>{done=true;stopMic()}}
 
 /* 08 — chronologie */
 function bTimeline(play,api){

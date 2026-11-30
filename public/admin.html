@@ -205,6 +205,7 @@ function renderMissions(force) {
         <div><label class="lbl">Ouverture (vide = tout de suite)</label><input name="openAt" type="datetime-local"></div>
         <div class="w"><label class="lbl">Indices progressifs (un par ligne, dans l’ordre)</label><textarea name="hints"></textarea></div>
         <div class="w"><label class="lbl">Fragment révélé à la validation</label><input name="fragment"></div>
+        <div class="w"><label class="lbl">Données du secteur (avancé, JSON — secteur 07 : notes, token, reward, tol)</label><textarea name="data" rows="3" spellcheck="false" autocomplete="off" placeholder='{"notes":"Mi4 Sol4 …","token":"MOT","reward":"…"}'></textarea></div>
         <div class="w"><label class="lbl">Nouvelles réponses acceptées (séparées par des virgules, vide = inchangé)</label><input name="answers" autocomplete="off" placeholder="ex. REPONSE, VARIANTE"></div>
         <label class="chk"><input type="checkbox" name="locked"> Verrouiller ce secteur</label>
         <div class="note hs"></div>
@@ -232,7 +233,7 @@ function renderMissions(force) {
 }
 async function fillForm(id) {
   const d = $(`details[data-id="${id}"]`); const f = d.querySelector("form"); const m = S.missions[id] || {};
-  f.narr.value = m.narr || ""; f.cons.value = m.cons || ""; f.place.value = m.place || ""; f.openAt.value = toLocal(m.openAt); f.locked.checked = !!m.locked; f.answers.value = "";
+  f.narr.value = m.narr || ""; f.cons.value = m.cons || ""; f.place.value = m.place || ""; f.openAt.value = toLocal(m.openAt); f.locked.checked = !!m.locked; f.answers.value = ""; f.data.value = m.data || "";
   const hints = []; for (let i = 0; i < (m.hintCount || 0); i++) { const h = await getDoc(ref("missions", id, "hints", String(i))).catch(() => null); hints.push(h && h.exists() ? h.data().text : "") }
   f.hints.value = hints.join("\n");
   const fr = await getDoc(ref("fragments", id)).catch(() => null); f.fragment.value = fr && fr.exists() ? fr.data().text : "";
@@ -245,7 +246,8 @@ async function writeMission(batch, id, data, prevCount) {
   batch.set(ref("missions", id), {
     order: IDS.indexOf(id) + 1, title: TITLES[id], narr: data.narr || "", cons: data.cons || "", place: data.place || "",
     openAt: data.openAt ? Timestamp.fromDate(new Date(data.openAt)) : null, locked: !!data.locked,
-    hintCount: hints.length, hintsShown: Math.min(prev.hintsShown || 0, hints.length)
+    hintCount: hints.length, hintsShown: Math.min(prev.hintsShown || 0, hints.length),
+    data: data.data === undefined ? (prev.data || "") : (typeof data.data === "string" ? data.data : JSON.stringify(data.data))
   });
   hints.forEach((t, i) => batch.set(ref("missions", id, "hints", String(i)), { text: t }));
   for (let i = hints.length; i < Math.max(prevCount || 0, 8); i++) batch.delete(ref("missions", id, "hints", String(i)));
@@ -258,8 +260,10 @@ async function saveMission(e) {
   e.preventDefault(); const f = e.target, id = f.dataset.id, out = f.querySelector(".msg");
   out.textContent = "Enregistrement…"; out.className = "msg w";
   try {
+    if (f.data.value.trim()) { try { JSON.parse(f.data.value) } catch (e) { throw new Error("Données du secteur : JSON invalide") } }
     const b = writeBatch(db);
     await writeMission(b, id, {
+      data: f.data.value.trim(),
       narr: f.narr.value, cons: f.cons.value, place: f.place.value, openAt: f.openAt.value, locked: f.locked.checked,
       hints: f.hints.value.split("\n"), fragment: f.fragment.value, answers: f.answers.value.split(",")
     }, (S.missions[id] || {}).hintCount);
@@ -316,7 +320,7 @@ $("#bExp").onclick = async () => {
     const m = S.missions[id] || {}; const hints = [];
     for (let i = 0; i < (m.hintCount || 0); i++) { const h = await getDoc(ref("missions", id, "hints", String(i))).catch(() => null); hints.push(h && h.exists() ? h.data().text : "") }
     const fr = await getDoc(ref("fragments", id)).catch(() => null);
-    missions.push({ id, title: TITLES[id], narr: m.narr || "", cons: m.cons || "", place: m.place || "", openAt: m.openAt ? toLocal(m.openAt) : null, locked: !!m.locked, hints, fragment: fr && fr.exists() ? fr.data().text : "", answers: [] });
+    missions.push({ id, title: TITLES[id], narr: m.narr || "", cons: m.cons || "", place: m.place || "", openAt: m.openAt ? toLocal(m.openAt) : null, locked: !!m.locked, data: m.data || "", hints, fragment: fr && fr.exists() ? fr.data().text : "", answers: [] });
   }
   const blob = new Blob([JSON.stringify({ _lisezmoi: "Export CENTRAL. Les réponses ne sont pas exportées (seules leurs empreintes sont stockées).", missions }, null, 2)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "central-export.json"; a.click(); URL.revokeObjectURL(a.href);
