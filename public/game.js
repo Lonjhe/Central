@@ -431,11 +431,11 @@ function bWorld(play,api){
 
 /* 05 — casier à rotors */
 function bDials(play,api){
-  const v=[0,0,0];
-  play.innerHTML=`<div class="lbl">CASIER DE CONFINEMENT // VERROU À TROIS ROTORS</div>
+  const NR=4,v=Array(NR).fill(0);                        // quatre rotors : le casier réel a un code à 4 chiffres
+  play.innerHTML=`<div class="lbl">CASIER DE CONFINEMENT // VERROU À QUATRE ROTORS</div>
   <div class="lockbox"><svg width="120" height="150" viewBox="0 0 120 150" id="dlL"><path class="shackle" d="M30 70V42a30 30 0 0 1 60 0v28" fill="none" stroke="#ff8aa0" stroke-width="8"/><rect x="14" y="68" width="92" height="74" fill="rgba(196,16,47,.3)" stroke="#ff2d4f" stroke-width="2"/><circle cx="60" cy="100" r="8" fill="#ff2d4f"/><rect x="57" y="104" width="6" height="18" fill="#ff2d4f"/></svg>
   <div><div class="lbl">ÉTAT</div><div style="font-family:var(--f-dis);font-size:26px;color:var(--pink)" id="dlS">VERROUILLÉ</div></div></div>
-  <div class="dials">${[0,1,2].map(i=>`<div class="dial"><button type="button" data-i="${i}" data-d="1" aria-label="Rotor ${i+1} plus" ${i?"":"data-focus"}>▲</button>
+  <div class="dials">${Array.from({length:NR},(_,i)=>i).map(i=>`<div class="dial"><button type="button" data-i="${i}" data-d="1" aria-label="Rotor ${i+1} plus" ${i?"":"data-focus"}>▲</button>
     <div class="dwin" tabindex="0" data-i="${i}" role="spinbutton" aria-label="Rotor ${i+1}" aria-valuemin="0" aria-valuemax="9" aria-valuenow="0"><div class="dstrip">${[9,0,1,2,3,4,5,6,7,8,9,0].map(n=>`<span>${n}</span>`).join("")}</div></div>
     <button type="button" data-i="${i}" data-d="-1" aria-label="Rotor ${i+1} moins">▼</button></div>`).join("")}</div>`;
   const wins=[...play.querySelectorAll(".dwin")];
@@ -444,7 +444,7 @@ function bDials(play,api){
   play.querySelectorAll(".dial button").forEach(b=>b.onclick=()=>set(+b.dataset.i,+b.dataset.d));
   wins.forEach((w,i)=>{w.addEventListener("keydown",e=>{if(e.key==="ArrowUp"){e.preventDefault();set(i,1)}if(e.key==="ArrowDown"){e.preventDefault();set(i,-1)}});
     w.addEventListener("wheel",e=>{e.preventDefault();set(i,e.deltaY<0?1:-1)},{passive:false})});
-  [0,1,2].forEach(i=>set(i,0));
+  v.forEach((_,i)=>set(i,0));
   const opened=()=>{play.querySelector("#dlL").classList.add("open");play.querySelector("#dlS").textContent="OUVERT"};
   if(api.solved())opened();play.addEventListener("solved",opened)}
 

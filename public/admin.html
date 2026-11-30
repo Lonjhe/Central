@@ -131,6 +131,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, getDocs, onSnapshot, collection, writeBatch, serverTimestamp, Timestamp, increment, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./config.js";
+import { NoteTracker, analyseFrame, noteName, parseNotes, freqOf } from "./piano.js";
 
 const $ = s => document.querySelector(s);
 const show = (id, on) => $(id).classList.toggle("hide", !on);
@@ -206,6 +207,7 @@ function renderMissions(force) {
         <div class="w"><label class="lbl">Indices progressifs (un par ligne, dans l’ordre)</label><textarea name="hints"></textarea></div>
         <div class="w"><label class="lbl">Fragment révélé à la validation</label><input name="fragment"></div>
         <div class="w"><label class="lbl">Données du secteur (avancé, JSON — secteur 07 : notes, token, reward, tol)</label><textarea name="data" rows="3" spellcheck="false" autocomplete="off" placeholder='{"notes":"Mi4 Sol4 …","token":"MOT","reward":"…"}'></textarea></div>
+        ${id === "07" ? `<div class="row w" style="align-items:center;flex-wrap:wrap"><button type="button" data-act="rec">Enregistrer le motif au micro</button><button type="button" data-act="play">Réécouter le motif</button><span class="note rs" style="flex:1;min-width:240px"></span></div>` : ""}
         <div class="w"><label class="lbl">Nouvelles réponses acceptées (séparées par des virgules, vide = inchangé)</label><input name="answers" autocomplete="off" placeholder="ex. REPONSE, VARIANTE"></div>
         <label class="chk"><input type="checkbox" name="locked"> Verrouiller ce secteur</label>
         <div class="note hs"></div>
@@ -272,6 +274,8 @@ async function saveMission(e) {
 }
 
 async function act(id, what, f) {
+  if (what === "rec") return recMotif(f);
+  if (what === "play") return playMotif(f);
   const out = f.querySelector(".msg");
   try {
     const b = writeBatch(db);
@@ -280,6 +284,49 @@ async function act(id, what, f) {
     if (what === "undo") { if (!confirm(`Annuler la validation du secteur ${id} ?`)) return; b.delete(ref("progress", id)) }
     await b.commit(); out.textContent = "Fait."; out.className = "msg w";
   } catch (err) { out.textContent = "Échec : " + (err.code || err.message); out.className = "msg w bad" }
+}
+
+/* ---------- secteur 07 : enregistrer le motif en le jouant au piano devant le micro ---------- */
+let rec = null;
+const AC = window.AudioContext || window.webkitAudioContext;
+async function recMotif(f) {
+  const btn = f.querySelector("[data-act=rec]"), out = f.querySelector(".rs");
+  if (rec) return finishRec(f);
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }) }
+  catch (e) { out.textContent = "Micro refusé ou introuvable."; return }
+  const ctx = new AC(); try { await ctx.resume() } catch (e) { }
+  const an = ctx.createAnalyser(); an.fftSize = 2048; ctx.createMediaStreamSource(stream).connect(an);
+  const tim = new Float32Array(2048), tr = new NoteTracker(), notes = [];
+  const timer = setInterval(() => {
+    an.getFloatTimeDomainData(tim); const a = analyseFrame(tim, ctx.sampleRate), n = tr.push(ctx.currentTime, a.rms, a.midi, a.clarity);
+    if (n) { notes.push(n.midi); out.textContent = notes.map(noteName).join(" ") }
+  }, 25);
+  rec = { stream, ctx, timer, notes };
+  btn.textContent = "Arrêter et utiliser ces notes"; out.textContent = "Jouez le motif, une note toutes les 0,4 s ou plus lentement…";
+}
+function finishRec(f) {
+  const { stream, ctx, timer, notes } = rec; rec = null;
+  clearInterval(timer); stream.getTracks().forEach(t => t.stop()); ctx.close();
+  f.querySelector("[data-act=rec]").textContent = "Enregistrer le motif au micro";
+  const out = f.querySelector(".rs");
+  if (!notes.length) { out.textContent = "Aucune note entendue."; return }
+  let cfg = {}; try { cfg = JSON.parse(f.data.value || "{}") } catch (e) { cfg = {} }
+  cfg.notes = notes.map(noteName).join(" "); f.data.value = JSON.stringify(cfg);
+  out.textContent = `${notes.length} notes : ${cfg.notes}. Réécoutez, corrigez au besoin dans le champ ci-dessus, puis Enregistrer.`;
+}
+function playMotif(f) {
+  const out = f.querySelector(".rs"); let cfg, notes;
+  try { cfg = JSON.parse(f.data.value || "{}") } catch (e) { out.textContent = "Données illisibles (JSON invalide)."; return }
+  try { notes = parseNotes(cfg.notes) } catch (e) { out.textContent = "Notes illisibles : " + e.message; return }
+  if (!notes.length) { out.textContent = "Aucune note à jouer."; return }
+  const ctx = new AC();
+  notes.forEach((m, i) => {
+    const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + i * .5;
+    o.type = "triangle"; o.frequency.value = freqOf(m); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.25, t + .01); g.gain.exponentialRampToValueAtTime(.001, t + .45);
+    o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + .5);
+  });
+  setTimeout(() => ctx.close(), notes.length * 500 + 800); out.textContent = `Lecture de ${notes.length} notes : ${notes.map(noteName).join(" ")}`;
 }
 
 /* ---------- clé ---------- */
