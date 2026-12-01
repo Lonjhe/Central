@@ -116,3 +116,49 @@ export function progress(played, ref, { tol } = {}) {
   for (let k = 3; k <= ref.length; k++) if (matchMelody(played, ref.slice(0, k), { tol: tol === undefined ? Math.floor((k - 1) / 6) : Math.min(tol, Math.floor((k - 1) / 6)) }).ok) best = k;
   return Math.min(best, played.length);
 }
+
+/* ---------- lecture d'un fichier MIDI (SMF 0 ou 1) : la mélodie = la voix principale ---------- */
+/** Retourne { notes: [{ midi, t, dur }], source: "piste 2, canal 1", choix: [...] } ; t et dur en secondes.
+ *  Une seule note à la fois : si plusieurs notes partent ensemble (accord), on garde la plus aiguë.
+ *  Les percussions (canal 10) sont ignorées. On prend la voix qui compte le plus de notes (ou `voix` = son indice). */
+export function parseMidi(data, { voix } = {}) {
+  const b = data instanceof Uint8Array ? data : new Uint8Array(data);
+  const u32 = i => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0, u16 = i => (b[i] << 8) | b[i + 1];
+  if (b.length < 14 || String.fromCharCode(b[0], b[1], b[2], b[3]) !== "MThd") throw new Error("ce n'est pas un fichier MIDI");
+  const nTracks = u16(10), div = u16(12);
+  if (div & 0x8000) throw new Error("division SMPTE non gérée");
+  const tempos = [[0, 500000]], voices = new Map();                    // voices : "piste/canal" -> notes
+  let p = 14;
+  for (let tr = 0; tr < nTracks && p + 8 <= b.length; tr++) {
+    const tag = String.fromCharCode(b[p], b[p + 1], b[p + 2], b[p + 3]), len = u32(p + 4), end = Math.min(b.length, p + 8 + len);
+    if (tag !== "MTrk") { p = end; continue }
+    let i = p + 8, tick = 0, status = 0; const open = new Map();
+    const vlq = () => { let v = 0, c; do { c = b[i++]; v = (v << 7) | (c & 0x7f) } while (c & 0x80 && i < end); return v };
+    while (i < end) {
+      tick += vlq(); let st = b[i];
+      if (st === 0xff) { const type = b[i + 1]; i += 2; const l = vlq(); if (type === 0x51 && l === 3) tempos.push([tick, (b[i] << 16) | (b[i + 1] << 8) | b[i + 2]]); i += l; continue }
+      if (st === 0xf0 || st === 0xf7) { i++; i += vlq(); continue }
+      if (st & 0x80) { status = st; i++ } else st = status;               // « running status »
+      const kind = st & 0xf0, ch = st & 0x0f, n1 = b[i];
+      if (kind === 0x90 || kind === 0x80) {
+        const vel = b[i + 1], key = tr + "/" + ch + "/" + n1; i += 2;
+        if (kind === 0x90 && vel > 0) { if (ch !== 9) { const v = voices.get(tr + "/" + ch) || (voices.set(tr + "/" + ch, []), voices.get(tr + "/" + ch)); const nt = { midi: n1, tick, endTick: tick }; v.push(nt); open.set(key, nt) } }
+        else { const nt = open.get(key); if (nt) { nt.endTick = tick; open.delete(key) } }
+      } else i += (kind === 0xc0 || kind === 0xd0) ? 1 : 2;
+    }
+    p = end;
+  }
+  tempos.sort((x, y) => x[0] - y[0]);
+  const sec = tick => { let t = 0, last = 0, us = 500000; for (const [tt, v] of tempos) { if (tt >= tick) break; t += (tt - last) * us / 1e6 / div; last = tt; us = v } return t + (tick - last) * us / 1e6 / div };
+  const choix = [...voices.entries()].map(([k, v]) => ({ id: k, notes: v.length })).sort((x, y) => y.notes - x.notes);
+  if (!choix.length) throw new Error("aucune note dans ce fichier MIDI");
+  const id = voix && voices.has(voix) ? voix : choix[0].id, raw = voices.get(id).sort((x, y) => x.tick - y.tick || y.midi - x.midi);
+  const notes = [];
+  for (const nt of raw) {                                               // un accord ne garde que sa note la plus aiguë
+    const t = sec(nt.tick), prev = notes[notes.length - 1];
+    if (prev && t - prev.t < 0.03) continue;
+    notes.push({ midi: nt.midi, t, dur: Math.max(0.05, sec(nt.endTick) - t) });
+  }
+  const [tr, ch] = id.split("/");
+  return { notes, source: `piste ${+tr + 1}, canal ${+ch + 1}`, choix };
+}

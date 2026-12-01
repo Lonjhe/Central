@@ -2,7 +2,7 @@
 // Air d'essai : « Ode à la joie » (domaine public).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { yin, analyseFrame, NoteTracker, matchMelody, progress, parseNotes, midiOf, freqOf, noteName } from "../public/piano.js";
+import { yin, analyseFrame, NoteTracker, matchMelody, progress, parseNotes, midiOf, freqOf, noteName, parseMidi } from "../public/piano.js";
 
 const SR = 44100;
 const ODE = parseNotes("Mi4 Mi4 Fa4 Sol4 Sol4 Fa4 Mi4 Ré4 Do4 Do4 Ré4 Mi4 Mi4 Ré4 Ré4");
@@ -104,4 +104,42 @@ test("midi / fréquence", () => {
   assert.equal(midiOf(440), 69);
   assert.equal(midiOf(261.63), 60);
   assert.ok(Math.abs(freqOf(60) - 261.63) < 0.01);
+});
+
+/* ---------- fichiers MIDI ---------- */
+const vlq = n => { const o = [n & 0x7f]; while (n >>= 7) o.unshift((n & 0x7f) | 0x80); return o };
+const be = (n, k) => Array.from({ length: k }, (_, i) => (n >> (8 * (k - 1 - i))) & 255);
+function smf(tracks, div = 480, format = 1) {
+  const out = [...Buffer.from("MThd"), ...be(6, 4), ...be(format, 2), ...be(tracks.length, 2), ...be(div, 2)];
+  for (const ev of tracks) { const body = ev.flat(); out.push(...Buffer.from("MTrk"), ...be(body.length, 4), ...body) }
+  return new Uint8Array(out);
+}
+const on = (dt, n, ch = 0) => [...vlq(dt), 0x90 | ch, n, 90], off = (dt, n, ch = 0) => [...vlq(dt), 0x80 | ch, n, 0];
+const tempo = us => [0, 0xff, 0x51, 3, ...be(us, 3)], end = [0, 0xff, 0x2f, 0];
+
+test("MIDI : notes, temps et durées (120 bpm : une noire = 0,5 s)", () => {
+  const f = smf([[tempo(500000), end], [on(0, 60), off(480, 60), on(0, 64), off(240, 64), on(0, 67), off(720, 67), end]]);
+  const r = parseMidi(f);
+  assert.deepEqual(r.notes.map(n => n.midi), [60, 64, 67]);
+  assert.deepEqual(r.notes.map(n => +n.t.toFixed(3)), [0, 0.5, 0.75]);
+  assert.deepEqual(r.notes.map(n => +n.dur.toFixed(3)), [0.5, 0.25, 0.75]);
+});
+
+test("MIDI : changement de tempo, accord (note la plus aiguë), percussions ignorées, running status", () => {
+  // piste 1 : tempo 120 bpm puis 60 bpm à la noire 2 ; piste 2 : accord Do-Mi-Sol puis Ré ; canal 10 : percussions
+  const t1 = [tempo(500000), [...vlq(960), 0xff, 0x51, 3, ...be(1000000, 3)], end];
+  const f = smf([t1, [on(0, 60), on(0, 64), on(0, 67), off(480, 60), off(0, 64), off(0, 67), on(0, 62), off(480, 62), end],
+                 [on(0, 36, 9), on(0, 38, 9), on(240, 40, 9), end]]);
+  const r = parseMidi(f);
+  assert.deepEqual(r.notes.map(n => n.midi), [67, 62]);                    // accord réduit à sa note aiguë
+  assert.match(r.source, /piste 2/);
+  const run = Uint8Array.from([...smf([[tempo(500000), [0, 0x90, 60, 90, ...vlq(480), 64, 90, ...vlq(480), 67, 90, ...vlq(480), 0x80, 67, 0], end]])]);
+  assert.deepEqual(parseMidi(run).notes.map(n => n.midi), [60, 64, 67]);   // « running status » : le statut 0x90 n'est écrit qu'une fois
+  const lentTempo = smf([[tempo(500000), [...vlq(960), 0xff, 0x51, 3, ...be(1000000, 3)], on(0, 60), off(480, 60), on(960, 62), off(480, 62), end]]);
+  assert.deepEqual(parseMidi(lentTempo).notes.map(n => +n.t.toFixed(3)), [1, 4]);   // 1 s à 120 bpm ; puis 1 440 ticks = 3 noires à 60 bpm = 3 s
+});
+
+test("MIDI : fichier invalide ou sans note", () => {
+  assert.throws(() => parseMidi(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])), /pas un fichier MIDI/);
+  assert.throws(() => parseMidi(smf([[tempo(500000), end]])), /aucune note/);
 });
