@@ -162,3 +162,15 @@ export function parseMidi(data, { voix } = {}) {
   const [tr, ch] = id.split("/");
   return { notes, source: `piste ${+tr + 1}, canal ${+ch + 1}`, choix };
 }
+
+/** Fusionne les notes identiques qui se suivent (une basse en doubles-croches répétées devient une seule note).
+ *  La note fusionnée garde l'instant de la première et couvre la durée de toutes. */
+export function collapseRepeats(notes) {
+  const out = [];
+  for (const n of notes) {
+    const last = out[out.length - 1];
+    if (last && last.midi === n.midi) last.dur = Math.max(last.dur, n.t + n.dur - last.t);
+    else out.push({ ...n });
+  }
+  return out;
+}

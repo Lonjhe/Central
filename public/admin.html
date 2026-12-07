@@ -131,7 +131,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, getDocs, onSnapshot, collection, writeBatch, serverTimestamp, Timestamp, increment, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./config.js";
-import { NoteTracker, analyseFrame, noteName, parseNotes, freqOf, parseMidi } from "./piano.js";
+import { NoteTracker, analyseFrame, noteName, parseNotes, freqOf, parseMidi, collapseRepeats } from "./piano.js";
 
 const $ = s => document.querySelector(s);
 const show = (id, on) => $(id).classList.toggle("hide", !on);
@@ -207,7 +207,7 @@ function renderMissions(force) {
         <div class="w"><label class="lbl">Indices progressifs (un par ligne, dans l’ordre)</label><textarea name="hints"></textarea></div>
         <div class="w"><label class="lbl">Fragment révélé à la validation</label><input name="fragment"></div>
         <div class="w"><label class="lbl">Données du secteur (avancé, JSON — secteur 07 : notes, token, reward, tol)</label><textarea name="data" rows="3" spellcheck="false" autocomplete="off" placeholder='{"notes":"Mi4 Sol4 …","token":"MOT","reward":"…"}'></textarea></div>
-        ${id === "07" ? `<div class="row w" style="align-items:center;flex-wrap:wrap"><button type="button" data-act="rec">Enregistrer le motif au micro</button><button type="button" data-act="play">Réécouter le motif</button><button type="button" data-act="midi">Importer un fichier MIDI…</button><label class="note">à partir de la note n°<input name="midiFrom" type="number" value="1" min="1" style="width:56px"></label><label class="note">nombre<input name="midiN" type="number" value="12" min="3" max="40" style="width:56px"></label><input name="midiFile" type="file" accept=".mid,.midi,audio/midi,audio/x-midi" class="hide"><span class="note rs" style="flex:1 1 100%"></span></div>` : ""}
+        ${id === "07" ? `<div class="row w" style="align-items:center;flex-wrap:wrap"><button type="button" data-act="rec">Enregistrer le motif au micro</button><button type="button" data-act="play">Réécouter le motif</button><button type="button" data-act="midi">Importer un fichier MIDI…</button><label class="note">à partir de la note n°<input name="midiFrom" type="number" value="1" min="1" style="width:56px"></label><label class="note">nombre<input name="midiN" type="number" value="12" min="3" max="40" style="width:56px"></label><label class="note"><input name="midiMerge" type="checkbox"> fusionner les notes répétées</label><input name="midiFile" type="file" accept=".mid,.midi,audio/midi,audio/x-midi" class="hide"><span class="note rs" style="flex:1 1 100%"></span></div>` : ""}
         <div class="w"><label class="lbl">Nouvelles réponses acceptées (séparées par des virgules, vide = inchangé)</label><input name="answers" autocomplete="off" placeholder="ex. REPONSE, VARIANTE"></div>
         <label class="chk"><input type="checkbox" name="locked"> Verrouiller ce secteur</label>
         <div class="note hs"></div>
@@ -319,11 +319,11 @@ function finishRec(f) {
 async function importMidi(f) {
   const out = f.querySelector(".rs"), file = f.midiFile.files[0]; if (!file) return;
   try {
-    const r = parseMidi(await file.arrayBuffer()), from = Math.max(1, +f.midiFrom.value || 1), n = Math.min(40, Math.max(3, +f.midiN.value || 12));
-    const part = r.notes.slice(from - 1, from - 1 + n); if (part.length < 3) throw new Error(`seulement ${r.notes.length} notes dans la voix choisie (${r.source})`);
+    const r = parseMidi(await file.arrayBuffer()), all = f.midiMerge.checked ? collapseRepeats(r.notes) : r.notes, from = Math.max(1, +f.midiFrom.value || 1), n = Math.min(40, Math.max(3, +f.midiN.value || 12));
+    const part = all.slice(from - 1, from - 1 + n); if (part.length < 3) throw new Error(`seulement ${all.length} notes dans la voix choisie (${r.source})`);
     let cfg = {}; try { cfg = JSON.parse(f.data.value || "{}") } catch (e) { cfg = {} }
     cfg.notes = part.map(x => noteName(x.midi)).join(" "); cfg.rhythm = part.map(x => +(x.t - part[0].t).toFixed(2)); f.data.value = JSON.stringify(cfg);
-    out.textContent = `${part.length} notes reprises sur ${r.notes.length} (${r.source}) : ${cfg.notes}. Réécoutez, ajustez « à partir de la note n° » et « nombre », puis Enregistrer.`;
+    out.textContent = `${part.length} notes reprises sur ${all.length}${f.midiMerge.checked ? " après fusion des répétitions" : ""} (${r.source}) : ${cfg.notes}. Réécoutez, ajustez « à partir de la note n° » et « nombre », puis Enregistrer.`;
   } catch (e) { out.textContent = "Import MIDI impossible : " + e.message }
   f.midiFile.value = "";
 }
@@ -333,13 +333,14 @@ function playMotif(f) {
   try { notes = parseNotes(cfg.notes) } catch (e) { out.textContent = "Notes illisibles : " + e.message; return }
   if (!notes.length) { out.textContent = "Aucune note à jouer."; return }
   const ctx = new AC(), rh = Array.isArray(cfg.rhythm) && cfg.rhythm.length === notes.length && cfg.rhythm.every(x => typeof x === "number") ? cfg.rhythm : null;
-  const at = i => rh ? rh[i] : i * .5, last = at(notes.length - 1);
+  const GAP = 1.2, cum = [0]; if (rh) for (let i = 1; i < notes.length; i++) cum.push(cum[i - 1] + Math.min(GAP, Math.max(.05, rh[i] - rh[i - 1])));   // un long silence du fichier d'origine est ramené à 1,2 s
+  const at = i => rh ? cum[i] : i * .5, last = at(notes.length - 1);
   notes.forEach((m, i) => {
     const gap = i + 1 < notes.length ? at(i + 1) - at(i) : .6, d = Math.min(.9, Math.max(.15, gap)), o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + .05 + at(i);
     o.type = "triangle"; o.frequency.value = freqOf(m); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.25, t + .01); g.gain.exponentialRampToValueAtTime(.001, t + d);
     o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + d + .05);
   });
-  setTimeout(() => ctx.close(), (last + 1.2) * 1000); out.textContent = `Lecture de ${notes.length} notes${rh ? " avec le rythme enregistré" : ""} : ${notes.map(noteName).join(" ")}`;
+  setTimeout(() => ctx.close(), (last + 1.2) * 1000); out.textContent = `Lecture de ${notes.length} notes${rh ? " avec le rythme enregistré (silences limités à 1,2 s)" : ""} : ${notes.map(noteName).join(" ")}`;
 }
 
 /* ---------- clé ---------- */

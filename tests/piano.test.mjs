@@ -2,7 +2,7 @@
 // Air d'essai : « Ode à la joie » (domaine public).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { yin, analyseFrame, NoteTracker, matchMelody, progress, parseNotes, midiOf, freqOf, noteName, parseMidi } from "../public/piano.js";
+import { yin, analyseFrame, NoteTracker, matchMelody, progress, parseNotes, midiOf, freqOf, noteName, parseMidi, collapseRepeats } from "../public/piano.js";
 
 const SR = 44100;
 const ODE = parseNotes("Mi4 Mi4 Fa4 Sol4 Sol4 Fa4 Mi4 Ré4 Do4 Do4 Ré4 Mi4 Mi4 Ré4 Ré4");
@@ -142,4 +142,14 @@ test("MIDI : changement de tempo, accord (note la plus aiguë), percussions igno
 test("MIDI : fichier invalide ou sans note", () => {
   assert.throws(() => parseMidi(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])), /pas un fichier MIDI/);
   assert.throws(() => parseMidi(smf([[tempo(500000), end]])), /aucune note/);
+});
+
+test("MIDI : les notes répétées peuvent être fusionnées (basse en doubles-croches)", () => {
+  const f = smf([[tempo(500000), on(0, 49), off(120, 49), on(0, 49), off(120, 49), on(0, 49), off(120, 49), on(0, 47), off(120, 47), on(0, 47), off(120, 47), on(0, 49), off(120, 49), end]]);
+  const raw = parseMidi(f).notes, c = collapseRepeats(raw);
+  assert.deepEqual(raw.map(n => n.midi), [49, 49, 49, 47, 47, 49]);
+  assert.deepEqual(c.map(n => n.midi), [49, 47, 49]);
+  assert.deepEqual(c.map(n => +n.t.toFixed(3)), [0, 0.375, 0.625]);          // instant de la première note de chaque série
+  assert.ok(Math.abs(c[0].dur - 0.375) < 1e-9);                               // la série couvre ses trois notes (de 0 à 0,375 s)
+  assert.equal(raw.length, 6);                                                // la liste d'origine n'est pas modifiée
 });
