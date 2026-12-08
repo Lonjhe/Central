@@ -46,6 +46,7 @@ npm run deploy:rules     # publie les règles depuis un terminal (après npx fir
 - **Valider manuellement / Annuler la validation** : en cas de souci pendant le jeu.
 - **Journal** : qui a restauré quoi, et quand.
 - **Exporter** : sauvegarde des textes (sans les réponses).
+- **Données du secteur** (avancé, champ JSON de chaque secteur) : utilisé par le secteur 07, où l'on joue un air au piano devant le micro. Exemple : `{"notes":"Mi4 Sol4 La4 …","token":"MOT","reward":"Message affiché après la réussite","tol":1}`. `notes` est l'air attendu (noms en français ou en anglais, ou numéros MIDI), `token` le mot de validation (à saisir aussi dans « réponses acceptées »), `tol` le nombre de fautes tolérées (par défaut 1 pour 6 notes). L'air est comparé par intervalles : tonalité, octave et tempo n'ont pas d'importance. Ces données sont lues par les joueurs connectés, jamais écrites dans le dépôt.
 
 ## Comment c'est sécurisé
 

@@ -131,6 +131,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, getDocs, onSnapshot, collection, writeBatch, serverTimestamp, Timestamp, increment, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig } from "./config.js";
+import { NoteTracker, analyseFrame, noteName, parseNotes, freqOf, parseMidi, collapseRepeats } from "./piano.js";
 
 const $ = s => document.querySelector(s);
 const show = (id, on) => $(id).classList.toggle("hide", !on);
@@ -205,6 +206,8 @@ function renderMissions(force) {
         <div><label class="lbl">Ouverture (vide = tout de suite)</label><input name="openAt" type="datetime-local"></div>
         <div class="w"><label class="lbl">Indices progressifs (un par ligne, dans l’ordre)</label><textarea name="hints"></textarea></div>
         <div class="w"><label class="lbl">Fragment révélé à la validation</label><input name="fragment"></div>
+        <div class="w"><label class="lbl">Données du secteur (avancé, JSON — secteur 07 : notes, token, reward, tol)</label><textarea name="data" rows="3" spellcheck="false" autocomplete="off" placeholder='{"notes":"Mi4 Sol4 …","token":"MOT","reward":"…"}'></textarea></div>
+        ${id === "07" ? `<div class="row w" style="align-items:center;flex-wrap:wrap"><button type="button" data-act="rec">Enregistrer le motif au micro</button><button type="button" data-act="play">Réécouter le motif</button><button type="button" data-act="midi">Importer un fichier MIDI…</button><label class="note">à partir de la note n°<input name="midiFrom" type="number" value="1" min="1" style="width:56px"></label><label class="note">nombre<input name="midiN" type="number" value="12" min="3" max="40" style="width:56px"></label><label class="note"><input name="midiMerge" type="checkbox"> fusionner les notes répétées</label><input name="midiFile" type="file" accept=".mid,.midi,audio/midi,audio/x-midi" class="hide"><span class="note rs" style="flex:1 1 100%"></span></div>` : ""}
         <div class="w"><label class="lbl">Nouvelles réponses acceptées (séparées par des virgules, vide = inchangé)</label><input name="answers" autocomplete="off" placeholder="ex. REPONSE, VARIANTE"></div>
         <label class="chk"><input type="checkbox" name="locked"> Verrouiller ce secteur</label>
         <div class="note hs"></div>
@@ -216,7 +219,7 @@ function renderMissions(force) {
         </div>
         <div class="msg w"></div>
       </form></details>`).join("");
-    box.querySelectorAll("form").forEach(f => { f.onsubmit = saveMission; f.querySelectorAll("[data-act]").forEach(b => b.onclick = () => act(f.dataset.id, b.dataset.act, f)) });
+    box.querySelectorAll("form").forEach(f => { if (f.midiFile) f.midiFile.onchange = () => importMidi(f); f.onsubmit = saveMission; f.querySelectorAll("[data-act]").forEach(b => b.onclick = () => act(f.dataset.id, b.dataset.act, f)) });
     box.querySelectorAll("details").forEach(d => d.addEventListener("toggle", () => { if (d.open) fillForm(d.dataset.id) }));
     built = true;
   }
@@ -232,7 +235,7 @@ function renderMissions(force) {
 }
 async function fillForm(id) {
   const d = $(`details[data-id="${id}"]`); const f = d.querySelector("form"); const m = S.missions[id] || {};
-  f.narr.value = m.narr || ""; f.cons.value = m.cons || ""; f.place.value = m.place || ""; f.openAt.value = toLocal(m.openAt); f.locked.checked = !!m.locked; f.answers.value = "";
+  f.narr.value = m.narr || ""; f.cons.value = m.cons || ""; f.place.value = m.place || ""; f.openAt.value = toLocal(m.openAt); f.locked.checked = !!m.locked; f.answers.value = ""; f.data.value = m.data || "";
   const hints = []; for (let i = 0; i < (m.hintCount || 0); i++) { const h = await getDoc(ref("missions", id, "hints", String(i))).catch(() => null); hints.push(h && h.exists() ? h.data().text : "") }
   f.hints.value = hints.join("\n");
   const fr = await getDoc(ref("fragments", id)).catch(() => null); f.fragment.value = fr && fr.exists() ? fr.data().text : "";
@@ -245,7 +248,8 @@ async function writeMission(batch, id, data, prevCount) {
   batch.set(ref("missions", id), {
     order: IDS.indexOf(id) + 1, title: TITLES[id], narr: data.narr || "", cons: data.cons || "", place: data.place || "",
     openAt: data.openAt ? Timestamp.fromDate(new Date(data.openAt)) : null, locked: !!data.locked,
-    hintCount: hints.length, hintsShown: Math.min(prev.hintsShown || 0, hints.length)
+    hintCount: hints.length, hintsShown: Math.min(prev.hintsShown || 0, hints.length),
+    data: data.data === undefined ? (prev.data || "") : (typeof data.data === "string" ? data.data : JSON.stringify(data.data))
   });
   hints.forEach((t, i) => batch.set(ref("missions", id, "hints", String(i)), { text: t }));
   for (let i = hints.length; i < Math.max(prevCount || 0, 8); i++) batch.delete(ref("missions", id, "hints", String(i)));
@@ -258,8 +262,10 @@ async function saveMission(e) {
   e.preventDefault(); const f = e.target, id = f.dataset.id, out = f.querySelector(".msg");
   out.textContent = "Enregistrement…"; out.className = "msg w";
   try {
+    if (f.data.value.trim()) { try { JSON.parse(f.data.value) } catch (e) { throw new Error("Données du secteur : JSON invalide") } }
     const b = writeBatch(db);
     await writeMission(b, id, {
+      data: f.data.value.trim(),
       narr: f.narr.value, cons: f.cons.value, place: f.place.value, openAt: f.openAt.value, locked: f.locked.checked,
       hints: f.hints.value.split("\n"), fragment: f.fragment.value, answers: f.answers.value.split(",")
     }, (S.missions[id] || {}).hintCount);
@@ -268,6 +274,9 @@ async function saveMission(e) {
 }
 
 async function act(id, what, f) {
+  if (what === "rec") return recMotif(f);
+  if (what === "play") return playMotif(f);
+  if (what === "midi") return f.midiFile.click();
   const out = f.querySelector(".msg");
   try {
     const b = writeBatch(db);
@@ -276,6 +285,62 @@ async function act(id, what, f) {
     if (what === "undo") { if (!confirm(`Annuler la validation du secteur ${id} ?`)) return; b.delete(ref("progress", id)) }
     await b.commit(); out.textContent = "Fait."; out.className = "msg w";
   } catch (err) { out.textContent = "Échec : " + (err.code || err.message); out.className = "msg w bad" }
+}
+
+/* ---------- secteur 07 : enregistrer le motif en le jouant au piano devant le micro ---------- */
+let rec = null;
+const AC = window.AudioContext || window.webkitAudioContext;
+async function recMotif(f) {
+  const btn = f.querySelector("[data-act=rec]"), out = f.querySelector(".rs");
+  if (rec) return finishRec(f);
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }) }
+  catch (e) { out.textContent = "Micro refusé ou introuvable."; return }
+  const ctx = new AC(); try { await ctx.resume() } catch (e) { }
+  const an = ctx.createAnalyser(); an.fftSize = 2048; ctx.createMediaStreamSource(stream).connect(an);
+  const tim = new Float32Array(2048), tr = new NoteTracker(), notes = [], times = [];
+  const timer = setInterval(() => {
+    an.getFloatTimeDomainData(tim); const a = analyseFrame(tim, ctx.sampleRate), n = tr.push(ctx.currentTime, a.rms, a.midi, a.clarity);
+    if (n) { notes.push(n.midi); times.push(n.t); out.textContent = notes.map(noteName).join(" ") }
+  }, 25);
+  rec = { stream, ctx, timer, notes, times };
+  btn.textContent = "Arrêter et utiliser ces notes"; out.textContent = "Jouez le motif, une note toutes les 0,4 s ou plus lentement…";
+}
+function finishRec(f) {
+  const { stream, ctx, timer, notes, times } = rec; rec = null;
+  clearInterval(timer); stream.getTracks().forEach(t => t.stop()); ctx.close();
+  f.querySelector("[data-act=rec]").textContent = "Enregistrer le motif au micro";
+  const out = f.querySelector(".rs");
+  if (!notes.length) { out.textContent = "Aucune note entendue."; return }
+  let cfg = {}; try { cfg = JSON.parse(f.data.value || "{}") } catch (e) { cfg = {} }
+  cfg.notes = notes.map(noteName).join(" "); cfg.rhythm = times.map(t => +(t - times[0]).toFixed(2)); f.data.value = JSON.stringify(cfg);
+  out.textContent = `${notes.length} notes : ${cfg.notes}. Réécoutez, corrigez au besoin dans le champ ci-dessus, puis Enregistrer.`;
+}
+async function importMidi(f) {
+  const out = f.querySelector(".rs"), file = f.midiFile.files[0]; if (!file) return;
+  try {
+    const r = parseMidi(await file.arrayBuffer()), all = f.midiMerge.checked ? collapseRepeats(r.notes) : r.notes, from = Math.max(1, +f.midiFrom.value || 1), n = Math.min(40, Math.max(3, +f.midiN.value || 12));
+    const part = all.slice(from - 1, from - 1 + n); if (part.length < 3) throw new Error(`seulement ${all.length} notes dans la voix choisie (${r.source})`);
+    let cfg = {}; try { cfg = JSON.parse(f.data.value || "{}") } catch (e) { cfg = {} }
+    cfg.notes = part.map(x => noteName(x.midi)).join(" "); cfg.rhythm = part.map(x => +(x.t - part[0].t).toFixed(2)); f.data.value = JSON.stringify(cfg);
+    out.textContent = `${part.length} notes reprises sur ${all.length}${f.midiMerge.checked ? " après fusion des répétitions" : ""} (${r.source}) : ${cfg.notes}. Réécoutez, ajustez « à partir de la note n° » et « nombre », puis Enregistrer.`;
+  } catch (e) { out.textContent = "Import MIDI impossible : " + e.message }
+  f.midiFile.value = "";
+}
+function playMotif(f) {
+  const out = f.querySelector(".rs"); let cfg, notes;
+  try { cfg = JSON.parse(f.data.value || "{}") } catch (e) { out.textContent = "Données illisibles (JSON invalide)."; return }
+  try { notes = parseNotes(cfg.notes) } catch (e) { out.textContent = "Notes illisibles : " + e.message; return }
+  if (!notes.length) { out.textContent = "Aucune note à jouer."; return }
+  const ctx = new AC(), rh = Array.isArray(cfg.rhythm) && cfg.rhythm.length === notes.length && cfg.rhythm.every(x => typeof x === "number") ? cfg.rhythm : null;
+  const GAP = 1.2, cum = [0]; if (rh) for (let i = 1; i < notes.length; i++) cum.push(cum[i - 1] + Math.min(GAP, Math.max(.05, rh[i] - rh[i - 1])));   // un long silence du fichier d'origine est ramené à 1,2 s
+  const at = i => rh ? cum[i] : i * .5, last = at(notes.length - 1);
+  notes.forEach((m, i) => {
+    const gap = i + 1 < notes.length ? at(i + 1) - at(i) : .6, d = Math.min(.9, Math.max(.15, gap)), o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + .05 + at(i);
+    o.type = "triangle"; o.frequency.value = freqOf(m); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.25, t + .01); g.gain.exponentialRampToValueAtTime(.001, t + d);
+    o.connect(g); g.connect(ctx.destination); o.start(t); o.stop(t + d + .05);
+  });
+  setTimeout(() => ctx.close(), (last + 1.2) * 1000); out.textContent = `Lecture de ${notes.length} notes${rh ? " avec le rythme enregistré (silences limités à 1,2 s)" : ""} : ${notes.map(noteName).join(" ")}`;
 }
 
 /* ---------- clé ---------- */
@@ -316,7 +381,7 @@ $("#bExp").onclick = async () => {
     const m = S.missions[id] || {}; const hints = [];
     for (let i = 0; i < (m.hintCount || 0); i++) { const h = await getDoc(ref("missions", id, "hints", String(i))).catch(() => null); hints.push(h && h.exists() ? h.data().text : "") }
     const fr = await getDoc(ref("fragments", id)).catch(() => null);
-    missions.push({ id, title: TITLES[id], narr: m.narr || "", cons: m.cons || "", place: m.place || "", openAt: m.openAt ? toLocal(m.openAt) : null, locked: !!m.locked, hints, fragment: fr && fr.exists() ? fr.data().text : "", answers: [] });
+    missions.push({ id, title: TITLES[id], narr: m.narr || "", cons: m.cons || "", place: m.place || "", openAt: m.openAt ? toLocal(m.openAt) : null, locked: !!m.locked, data: m.data || "", hints, fragment: fr && fr.exists() ? fr.data().text : "", answers: [] });
   }
   const blob = new Blob([JSON.stringify({ _lisezmoi: "Export CENTRAL. Les réponses ne sont pas exportées (seules leurs empreintes sont stockées).", missions }, null, 2)], { type: "application/json" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "central-export.json"; a.click(); URL.revokeObjectURL(a.href);
